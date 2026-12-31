@@ -1107,8 +1107,15 @@ members(self)
 
          for (; el_iter != el_last; ++el_iter)
          {
-            if (*el_iter)
-               PUSHs(sv_2mortal(newRV_inc(*el_iter)));
+            if (*el_iter) {
+               SV* el = newRV_inc(*el_iter);
+#if PERL_VERSION < 10
+               /* perl 5.8 keeps the overload flag on the reference */
+               if (SvOBJECT(*el_iter))
+                  sv_bless(el, SvSTASH(*el_iter));
+#endif
+               PUSHs(sv_2mortal(el));
+            }
          }
       }
 
