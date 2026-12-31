@@ -1118,7 +1118,8 @@ members(self)
         while (i++ < num) {
 	  HE* he = hv_iternext(s->flat);
 
-	  PUSHs(HeSVKEY_force(he));
+	  /* keeps the UTF-8 flag of the key on all perl versions */
+	  PUSHs(sv_2mortal(newSVhek(HeKEY_hek(he))));
         }
       }
 
