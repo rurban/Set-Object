@@ -5,9 +5,15 @@
 
 REVISION HISTORY - Set::Object
 
-=head1 1.45, unreleased
+=head1 2.0, 2026-12-31
 
 =over
+
+=item *
+
+Thread support: sets are cloned for each new thread, which crashed
+before (RT #22760). Sets shared with L<threads::shared> die with an
+error instead of corrupting memory.
 
 =item *
 
@@ -20,8 +26,15 @@ Add the C<each> iterator, like L<Set::Scalar>.
 
 =item *
 
-Clone sets for each new thread, which crashed before (RT #22760).
-Sets shared with L<threads::shared> die with an error.
+Keep the UTF-8 flag of string members on older perls.
+
+=item *
+
+Fix overloading of object members on perl 5.8, broken in 1.44.
+
+=item *
+
+CI: test perl 5.44, lock the actions with C<gh actions-lock>.
 
 =back
 
