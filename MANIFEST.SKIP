@@ -12,3 +12,4 @@ appveyor.yml
 cover_db
 .gdbinit
 Set-Object-.*.tar.gz
+^log\.
