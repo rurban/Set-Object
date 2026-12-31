@@ -84,6 +84,10 @@ counterparts.  The default method always returns C<Set::Object>
 objects, preserving previous behaviour and not second guessing the
 nature of your derived L<Set::Object> class.
 
+As the method drops a leading C<Set::Object> argument as its invocant,
+the imported C<set> function is a plain constructor instead, so that
+C<set(set(), "foo")> returns a set of two members (RT #93516).
+
 =head2 C<weak_set()>
 
 Return a new C<Set::Object::Weak>, filled with C<@members>.  You have
@@ -131,6 +135,7 @@ order.
 
 Note that the elements of a C<Set::Object> in list context are returned
 sorted - C<@$set> - so using the C<members> method is much faster.
+The sorted list is cached until the set is modified.
 
 =head2 size
 
@@ -542,9 +547,28 @@ require AutoLoader;
 
 @EXPORT_OK = qw( ish_int is_int is_string is_double blessed reftype
 		 refaddr is_overloaded is_object is_key set weak_set );
-$VERSION = '1.43';
+$VERSION = '1.44';
 
 bootstrap Set::Object $VERSION;
+
+# The set method treats a leading Set::Object as its invocant, so export
+# a plain constructor function as set() instead (RT #93516).
+sub import {
+    my $class = shift;
+    if ($class eq __PACKAGE__ or $class eq 'Set::Object::Weak') {
+	my $callpkg = caller;
+	@_ = grep {
+	    my $is_set = $_ eq 'set' || $_ eq '&set';
+	    if ($is_set) {
+		no strict 'refs';
+		*{"${callpkg}::set"} = sub { $class->new(@_) };
+	    }
+	    !$is_set;
+	} @_;
+    }
+    unshift @_, $class;
+    goto &Exporter::import;
+}
 
 # Preloaded methods go here.
 
@@ -605,8 +629,9 @@ sub intersection
    my $s = shift;
    my $rem = $s->set($s->members);
 
-   while ($s = shift)
+   while (@_)
    {
+       $s = shift;
        if (!ref $s) {
 	   $s = $rem->new($s);
        }
@@ -759,7 +784,7 @@ use overload
 			      tie %h, $self->tie_hash_pkg, [], $self;
 			      \%h },
    '@{}'  =>		sub { my $self = shift;
-			      my @h = {};
+			      my @h = ();
 			      tie @h, $self->tie_array_pkg, [], $self;
 			      \@h },
    'bool'  =>		sub { 1 },
@@ -778,10 +803,15 @@ sub tie_array_pkg { "Set::Object::TieArray" };
       Scalar::Util::weaken($tie->[1]);
       return $tie;
   }
-  # note the sort here
+  # note the sort here. It is cached until the set changes, otherwise
+  # iterating over @$set would sort for every element (RT #90070).
   sub promote {
       my $self = shift;
-      @{$self->[0]} = sort $self->[1]->members;
+      my $gen = $self->[1]->_generation;
+      if (!defined $self->[2] or $self->[2] != $gen) {
+	  @{$self->[0]} = sort $self->[1]->members;
+	  $self->[2] = $gen;
+      }
       return $self->[0];
   }
   sub commit {
@@ -852,19 +882,21 @@ sub tie_array_pkg { "Set::Object::TieArray" };
   }
   sub SPLICE {
       my $self = shift;
+      my $array = $self->promote;
       my @rv;
       # perl5--
-      if ( @_ == 1 ) {
-	  splice @{$self->promote}, $_[0];
+      if ( @_ == 0 ) {
+	  @rv = splice @$array;
       }
-      elsif ( @_ == 2 ) {
-	  splice @{$self->promote}, $_[0], $_[1];
+      elsif ( @_ == 1 ) {
+	  @rv = splice @$array, $_[0];
       }
       else {
-	  splice @{$self->promote}, $_[0], $_[1], @_;
+	  my ($offset, $length) = splice @_, 0, 2;
+	  @rv = splice @$array, $offset, $length, @_;
       }
       $self->commit;
-      @rv;
+      wantarray ? @rv : $rv[-1];
   }
 }
 
