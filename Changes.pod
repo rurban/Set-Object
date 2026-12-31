@@ -5,6 +5,17 @@
 
 REVISION HISTORY - Set::Object
 
+=head1 1.45, unreleased
+
+=over
+
+=item *
+
+Add C<key_by> and C<key_function> to compare reference members by a
+key function instead of their address (RT #69288).
+
+=back
+
 =head1 1.44, 2026-12-31
 
 =over

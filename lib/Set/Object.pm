@@ -137,6 +137,35 @@ Note that the elements of a C<Set::Object> in list context are returned
 sorted - C<@$set> - so using the C<members> method is much faster.
 The sorted list is cached until the set is modified.
 
+=head2 key_by( [I<code>] )
+
+Make the set compare its reference members by the string returned by
+I<code>, called with the member as its only argument, instead of by
+their address.  Of the members with the same key, the set keeps the
+one inserted first.  C<includes>, C<remove> and the set operations
+then find a member by any object with the same key.  Members already
+in the set are re-inserted, so duplicates by key are dropped.
+Returns the set.
+
+  my $set = set({ hello => 1 }, { hello => 1 })->key_by(sub { $_[0]{hello} });
+  print $set->size;  # 1
+
+  # use overloaded stringification as the identity
+  $set->key_by(sub { "$_[0]" });
+
+The key is computed on insertion, so modifying a member in a way that
+changes its key leaves the set inconsistent.  The key function must
+return a defined value.  Scalar members are always compared as
+strings.  New sets returned by the set operations of a keyed set use
+the same key function.  Serialization (L</SERIALIZATION>) does not
+store the key function.
+
+C<key_by(undef)> makes the set compare by address again.
+
+=head2 key_function
+
+Returns the key function of the set, or C<undef>.
+
 =head2 size
 
 Return the number of elements in the C<Set::Object>.
@@ -639,6 +668,7 @@ sub intersection
        croak("Tried to form intersection between Set::Object & "
 	     .(ref($s)||$s)) unless UNIVERSAL::isa($s, __PACKAGE__);
 
+       $s = $rem->_keyed($s);
        $rem->remove(grep { !$s->includes($_) } $rem->members);
    }
 
@@ -679,8 +709,10 @@ sub difference
 
    my $s;
    if ( $r ) {
+       $s1 = $s2->_keyed($s1);
        $s = $s2->set( grep { !$s1->includes($_) } $s2->members );
    } else {
+       $s2 = $s1->_keyed($s2);
        $s = $s1->set( grep { !$s2->includes($_) } $s1->members );
    }
    $s;
@@ -1141,11 +1173,34 @@ sub member {
 
 sub set {
     local $@;
+    my $keyfn;
     if (eval { $_[0]->isa(__PACKAGE__) }) {
-    	shift;
+	my $self = shift;
+	$keyfn = $self->key_function if ref $self;
     }
-    __PACKAGE__->new(@_);
+    return __PACKAGE__->new(@_) unless $keyfn;
+    my $set = __PACKAGE__->new->key_by($keyfn);
+    $set->insert(@_);
+    $set;
 }
+
+# $other, or a copy of it keyed like $self, for lookups by $self's keys
+sub _keyed {
+    my ($self, $other) = @_;
+    my $keyfn = $self->key_function;
+    return $other if !$keyfn or ($other->key_function || 0) == $keyfn;
+    $self->set($other->members);
+}
+
+sub key_by {
+    my $self = shift;
+    my @members = $self->members;
+    $self->_set_key_function(shift);
+    $self->clear;
+    $self->insert(@members);
+    $self;
+}
+
 sub weak_set {
     my $self = __PACKAGE__->new();
     $self->weaken;

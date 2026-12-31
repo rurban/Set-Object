@@ -53,6 +53,9 @@ typedef struct _ISET
         SV* is_weak;
         HV* flat;
         UV gen; /* bumped on every modification, see _generation */
+        SV* keyfn; /* optional key function for reference members */
+        HV* keys;  /* key => referent address, with keyfn */
+        HV* addrs; /* referent address => key, with keyfn */
 } ISET;
 
 #ifdef USE_ITHREADS
@@ -88,6 +91,56 @@ START_MY_CXT
                : iset_insert_scalar(s, item) )
 
 int iset_remove_one(ISET* s, SV* el, int spell_in_progress);
+
+/* the key of the reference member rv by the set's key function, mortal */
+SV* iset_key(ISET* s, SV* rv)
+{
+	dSP;
+	SV* key;
+	int count;
+
+	ENTER;
+	SAVETMPS;
+	PUSHMARK(SP);
+	XPUSHs(rv);
+	PUTBACK;
+	count = call_sv(s->keyfn, G_SCALAR);
+	SPAGAIN;
+	key = count ? POPs : &PL_sv_undef;
+	key = SvOK(key) ? newSVsv(key) : NULL;
+	PUTBACK;
+	FREETMPS;
+	LEAVE;
+	if (!key)
+		Perl_croak(aTHX_ "Set::Object key function returned undef");
+	return sv_2mortal(key);
+}
+
+void iset_remember_key(ISET* s, SV* el, SV* key)
+{
+	hv_store_ent(s->keys, key, newSViv(PTR2IV(el)), 0);
+	hv_store(s->addrs, (char*)&el, sizeof(el), newSVsv(key), 0);
+}
+
+void iset_forget_key(ISET* s, SV* el)
+{
+	SV* key;
+	if (!s->keyfn)
+		return;
+	key = hv_delete(s->addrs, (char*)&el, sizeof(el), 0);
+	if (key)
+		hv_delete_ent(s->keys, key, G_DISCARD, 0);
+}
+
+/* the referent of the member with the same key as rv, or NULL */
+SV* iset_keyed_referent(ISET* s, SV* rv)
+{
+	HE* he;
+	if (!s->keyfn || !HvKEYS(s->keys))
+		return NULL;
+	he = hv_fetch_ent(s->keys, iset_key(s, rv), 0, 0);
+	return he ? INT2PTR(SV*, SvIV(HeVAL(he))) : NULL;
+}
 
 
 int insert_in_bucket(BUCKET* pb, SV* sv)
@@ -227,10 +280,17 @@ int iset_insert_one(ISET* s, SV* rv)
 {
 	I32 hash, index;
 	SV* el;
+	SV* key = NULL;
 	int ins = 0;
 
 	if (!SvROK(rv))
 	    Perl_croak(aTHX_ "Tried to insert a non-reference into a Set::Object");
+
+	if (s->keyfn) {
+		key = iset_key(s, rv);
+		if (hv_exists_ent(s->keys, key, 0))
+			return 0;
+	}
 
 	el = SvRV(rv);
 
@@ -248,6 +308,8 @@ int iset_insert_one(ISET* s, SV* rv)
 		++s->elems;
 		++s->gen;
 		++ins;
+		if (key)
+			iset_remember_key(s, el, key);
 		if (s->is_weak) {
 		    IF_DEBUG(_warn("rc of %p left as-is, casting magic", el));
 		    _cast_magic(s, el);
@@ -343,6 +405,10 @@ void iset_clear(ISET* s)
 	s->buckets = 0;
 	s->elems = 0;
 	++s->gen;
+	if (s->keyfn) {
+		hv_clear(s->keys);
+		hv_clear(s->addrs);
+	}
 
 	for (; bucket_iter != bucket_last; ++bucket_iter)
 	{
@@ -475,6 +541,7 @@ _fiddle_strength(ISET* s, const int strong) {
 		  *el_iter = 0;
 		  --s->elems;
 		  ++s->gen;
+		  iset_forget_key(s, sv);
 		  sv_2mortal(sv);
 		}
 		THR_LOCK;
@@ -578,13 +645,37 @@ _cast_magic(ISET* s, SV* sv) {
     */
 }
 
+/* the slot of referant in the set, or NULL */
+SV** iset_find(ISET* s, SV* referant)
+{
+  BUCKET* bucket;
+  SV **el_iter, **el_last;
+
+  if (!s->buckets)
+    return NULL;
+
+  bucket = s->bucket + (ISET_HASH(referant) & (s->buckets - 1));
+  if (!bucket->sv)
+    return NULL;
+
+  el_iter = bucket->sv;
+  el_last = el_iter + bucket->n;
+  for (; el_iter != el_last; ++el_iter)
+    if (*el_iter == referant)
+      return el_iter;
+  return NULL;
+}
+
+bool iset_includes_ref(ISET* s, SV* rv)
+{
+  return iset_find(s, SvRV(rv)) || iset_keyed_referent(s, rv);
+}
+
 int
 iset_remove_one(ISET* s, SV* el, int spell_in_progress)
 {
   SV *referant;
-  I32 hash, index;
-  SV **el_iter, **el_last;
-  BUCKET* bucket;
+  SV **el_iter;
 
   IF_DEBUG(_warn("removing scalar %p from set %p", el, s));
 
@@ -606,27 +697,23 @@ iset_remove_one(ISET* s, SV* el, int spell_in_progress)
   else
     referant = SvRV(el);
 
-  if (s->buckets == 0)
-    return 0;
-
-  hash = ISET_HASH(referant);
-  index = hash & (s->buckets - 1);
-  bucket = s->bucket + index;
-
-  if (!bucket->sv)
-    return 0;
-
-  el_iter = bucket->sv;
-  el_last = el_iter + bucket->n;
-  IF_DEBUG(_warn("remove: el_last = %p, el_iter = %p", el_last, el_iter));
-
   THR_LOCK;
-  for (; el_iter != el_last; ++el_iter) {
-    if (*el_iter == referant) {
+  el_iter = iset_find(s, referant);
+  if (!el_iter && !spell_in_progress) {
+    /* not this object, but maybe a member with the same key */
+    THR_UNLOCK;
+    referant = iset_keyed_referent(s, el);
+    THR_LOCK;
+    if (referant)
+      el_iter = iset_find(s, referant);
+  }
+  {
+    if (el_iter) {
       /* unlink before a possible free, which may run a DESTROY */
       *el_iter = 0;
       --s->elems;
       ++s->gen;
+      iset_forget_key(s, referant);
       if (s->is_weak) {
 	THR_UNLOCK;
 	if (!spell_in_progress) {
@@ -644,11 +731,6 @@ iset_remove_one(ISET* s, SV* el, int spell_in_progress)
       }
       THR_UNLOCK;
       return 1;
-    }
-    else {
-      THR_UNLOCK;
-      IF_SPELL_DEBUG(_warn("ST(%p) != %p", referant, *el_iter));
-      THR_LOCK;
     }
   }
   THR_UNLOCK;
@@ -761,6 +843,43 @@ size(self)
 
    OUTPUT: RETVAL
 
+void
+_set_key_function(self, keyfn)
+   SV* self;
+   SV* keyfn;
+
+   CODE:
+   ISET* s = INT2PTR(ISET*, SvIV(SvRV(self)));
+   SvGETMAGIC(keyfn);
+   if (SvOK(keyfn) && !(SvROK(keyfn) && SvTYPE(SvRV(keyfn)) == SVt_PVCV))
+     Perl_croak(aTHX_ "Set::Object key function must be a code reference or undef");
+   SvREFCNT_dec(s->keyfn);
+   s->keyfn = NULL;
+   if (SvOK(keyfn)) {
+     s->keyfn = newSVsv(keyfn);
+     if (!s->keys) {
+       s->keys = newHV();
+       s->addrs = newHV();
+     }
+   }
+   else {
+     SvREFCNT_dec(s->keys);
+     SvREFCNT_dec(s->addrs);
+     s->keys = s->addrs = NULL;
+   }
+
+SV*
+key_function(self)
+   SV* self;
+
+   CODE:
+   ISET* s = INT2PTR(ISET*, SvIV(SvRV(self)));
+   if (!s->keyfn)
+     XSRETURN_UNDEF;
+   RETVAL = newSVsv(s->keyfn);
+
+   OUTPUT: RETVAL
+
 UV
 _generation(self)
    SV* self;
@@ -801,14 +920,11 @@ includes(self, ...)
    PPCODE:
 
       ISET* s = INT2PTR(ISET*, SvIV(SvRV(self)));
-      I32 hash, index, item;
-      SV **el_iter, **el_last;
-      BUCKET* bucket;
+      I32 item;
 
       for (item = 1; item < items; ++item)
       {
          SV* el = ST(item);
-         SV* rv;
 
          SvGETMAGIC(el);
 	 if (!SvOK(el))
@@ -821,29 +937,8 @@ includes(self, ...)
 	   goto next;
 	 }
 
-	 rv = SvRV(el);
-
-         if (!s->buckets)
+	 if (!iset_includes_ref(s, el))
             XSRETURN_NO;
-
-         hash = ISET_HASH(rv);
-         index = hash & (s->buckets - 1);
-         bucket = s->bucket + index;
-
-	 IF_DEBUG(_warn("includes: looking for %p in bucket %d:%p",
-			rv, index, bucket));
-
-         if (!bucket->sv)
-            XSRETURN_NO;
-
-         el_iter = bucket->sv;
-         el_last = el_iter + bucket->n;
-
-         for (; el_iter != el_last; ++el_iter)
-            if (*el_iter == rv)
-               goto next;
-            
-         XSRETURN_NO;
 
          next: ;
       }
@@ -919,6 +1014,9 @@ DESTROY(self)
 	  hv_undef(s->flat);
 	  SvREFCNT_dec(s->flat);
 	}
+	SvREFCNT_dec(s->keyfn);
+	SvREFCNT_dec(s->keys);
+	SvREFCNT_dec(s->addrs);
 	Safefree(s);
       }
       
