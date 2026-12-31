@@ -533,7 +533,12 @@ This benchmark compares the unsorted members method, against the sorted @$ list 
 
 =head1 THREAD SAFETY
 
-This module is not thread-safe.
+Like other Perl data, sets are cloned for each new thread: a thread
+works on its own copy of a set, with its own copies of the members.
+Weak sets and keyed sets stay weak and keyed in the copy.
+
+Sets can not be shared with L<threads::shared>; using a shared set
+dies.
 
 =head1 AUTHOR
 

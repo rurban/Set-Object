@@ -18,6 +18,11 @@ key function instead of their address (RT #69288).
 
 Add the C<each> iterator, like L<Set::Scalar>.
 
+=item *
+
+Clone sets for each new thread, which crashed before (RT #22760).
+Sets shared with L<threads::shared> die with an error.
+
 =back
 
 =head1 1.44, 2026-12-31
