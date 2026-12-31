@@ -1,0 +1,37 @@
+name: macos
+
+on:
+  push:
+    branches:
+      - "*"
+    tags-ignore:
+      - "*"
+  pull_request:
+
+jobs:
+  macOS:
+    env:
+      PERL_USE_UNSAFE_INC: 0
+      AUTHOR_TESTING: 1
+      AUTOMATED_TESTING: 1
+      RELEASE_TESTING: 1
+
+    runs-on: macOS-latest
+
+    strategy:
+      fail-fast: false
+      matrix:
+        perl-version: [latest]
+
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - run: perl -V
+        # already installed
+      - name: install cpan deps
+        uses: perl-actions/install-with-cpm@v2.4
+        with:
+          install: |
+            Moose
+            Test::LeakTrace
+      - run: perl Makefile.PL
+      - run: make test
