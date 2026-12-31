@@ -166,6 +166,15 @@ C<key_by(undef)> makes the set compare by address again.
 
 Returns the key function of the set, or C<undef>.
 
+=head2 each
+
+Returns the next member of the set, or C<undef> after the last one,
+which also resets the iteration.  Like the C<each> of L<Set::Scalar>:
+
+  while (defined(my $member = $set->each)) { ... }
+
+The iteration runs over the members the set had at its first call.
+
 =head2 size
 
 Return the number of elements in the C<Set::Object>.
@@ -1154,6 +1163,14 @@ sub as_string_callback {
     } else {
 	\&as_string;
     }
+}
+
+sub each {
+    my $self = shift;
+    my $iter = $self->_iterator || $self->_iterator([ $self->members ]);
+    return shift @$iter if @$iter;
+    $self->_iterator(undef);
+    return undef;
 }
 
 sub elements {

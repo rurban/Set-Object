@@ -14,6 +14,10 @@ REVISION HISTORY - Set::Object
 Add C<key_by> and C<key_function> to compare reference members by a
 key function instead of their address (RT #69288).
 
+=item *
+
+Add the C<each> iterator, like L<Set::Scalar>.
+
 =back
 
 =head1 1.44, 2026-12-31

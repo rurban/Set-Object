@@ -56,6 +56,7 @@ typedef struct _ISET
         SV* keyfn; /* optional key function for reference members */
         HV* keys;  /* key => referent address, with keyfn */
         HV* addrs; /* referent address => key, with keyfn */
+        SV* iter;  /* remaining members of ->each, an array ref */
 } ISET;
 
 #ifdef USE_ITHREADS
@@ -880,6 +881,22 @@ key_function(self)
 
    OUTPUT: RETVAL
 
+SV*
+_iterator(self, ...)
+   SV* self;
+
+   CODE:
+   ISET* s = INT2PTR(ISET*, SvIV(SvRV(self)));
+   if (items > 1) {
+     SvREFCNT_dec(s->iter);
+     s->iter = SvOK(ST(1)) ? newSVsv(ST(1)) : NULL;
+   }
+   if (!s->iter)
+     XSRETURN_UNDEF;
+   RETVAL = newSVsv(s->iter);
+
+   OUTPUT: RETVAL
+
 UV
 _generation(self)
    SV* self;
@@ -1017,6 +1034,7 @@ DESTROY(self)
 	SvREFCNT_dec(s->keyfn);
 	SvREFCNT_dec(s->keys);
 	SvREFCNT_dec(s->addrs);
+	SvREFCNT_dec(s->iter);
 	Safefree(s);
       }
       
